@@ -23,6 +23,8 @@ final class ChromeCaptionReader: @unchecked Sendable {
     private var shouldHideCaptionWindow = false
     private var hiddenCaptionWindow: AXUIElement?
     private var originalCaptionPosition: CGPoint?
+    private let hiddenCaptionPosition = CGPoint(x: -10_000, y: -10_000)
+    private let fallbackVisibleCaptionPosition = CGPoint(x: 80, y: 120)
 
     func start() {
         guard timer == nil else { return }
@@ -78,6 +80,7 @@ final class ChromeCaptionReader: @unchecked Sendable {
             hideCaptionWindow(captionWindow)
         } else {
             restoreCaptionWindowIfNeeded()
+            recoverCaptionWindowIfStranded(captionWindow)
         }
 
         var values: [String] = []
@@ -159,12 +162,14 @@ final class ChromeCaptionReader: @unchecked Sendable {
 
         if hiddenCaptionWindow == nil {
             hiddenCaptionWindow = window
-            originalCaptionPosition = copyPoint(window, attribute: kAXPositionAttribute as String)
+            originalCaptionPosition = visibleRestorePosition(
+                copyPoint(window, attribute: kAXPositionAttribute as String)
+            )
         }
 
         // Keep Chrome's caption bubble alive for Accessibility, but place it well
         // outside every display so only the bilingual overlay remains visible.
-        var hiddenPosition = CGPoint(x: -10_000, y: -10_000)
+        var hiddenPosition = hiddenCaptionPosition
         guard let value = AXValueCreate(.cgPoint, &hiddenPosition) else { return }
         let result = AXUIElementSetAttributeValue(
             window,
@@ -177,9 +182,13 @@ final class ChromeCaptionReader: @unchecked Sendable {
     }
 
     private func restoreCaptionWindowIfNeeded() {
-        guard let window = hiddenCaptionWindow,
-              var position = originalCaptionPosition,
-              let value = AXValueCreate(.cgPoint, &position) else {
+        guard let window = hiddenCaptionWindow else {
+            originalCaptionPosition = nil
+            return
+        }
+
+        var position = visibleRestorePosition(originalCaptionPosition)
+        guard let value = AXValueCreate(.cgPoint, &position) else {
             hiddenCaptionWindow = nil
             originalCaptionPosition = nil
             return
@@ -192,6 +201,33 @@ final class ChromeCaptionReader: @unchecked Sendable {
         )
         hiddenCaptionWindow = nil
         originalCaptionPosition = nil
+    }
+
+    private func recoverCaptionWindowIfStranded(_ window: AXUIElement) {
+        guard let currentPosition = copyPoint(window, attribute: kAXPositionAttribute as String),
+              isHiddenCaptionPosition(currentPosition) else {
+            return
+        }
+
+        var visiblePosition = fallbackVisibleCaptionPosition
+        guard let value = AXValueCreate(.cgPoint, &visiblePosition) else { return }
+        AXUIElementSetAttributeValue(
+            window,
+            kAXPositionAttribute as CFString,
+            value
+        )
+    }
+
+    private func visibleRestorePosition(_ position: CGPoint?) -> CGPoint {
+        guard let position, isHiddenCaptionPosition(position) == false else {
+            return fallbackVisibleCaptionPosition
+        }
+        return position
+    }
+
+    private func isHiddenCaptionPosition(_ position: CGPoint) -> Bool {
+        position.x <= hiddenCaptionPosition.x + 500
+            || position.y <= hiddenCaptionPosition.y + 500
     }
 
     private func copyPoint(_ element: AXUIElement, attribute: String) -> CGPoint? {
